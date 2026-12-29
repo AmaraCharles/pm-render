@@ -2036,6 +2036,66 @@ router.post("/:_id/convert", async (req, res) => {
     return res.status(500).json({ success: false, message: "Internal server error" });
   }
 });
+router.post("/:_id/profit/adjust", requireAdmin, async function (req, res) {
+  const { _id } = req.params;
+  const { type, amount, note } = req.body;
+
+  if (!["add", "deduct"].includes(type)) {
+    return res.status(400).json({ success: false, message: "type must be 'add' or 'deduct'" });
+  }
+  const amt = Number(amount);
+  if (!Number.isFinite(amt) || amt <= 0) {
+    return res.status(400).json({ success: false, message: "amount must be a positive number" });
+  }
+
+  // One atomic pipeline update: MongoDB itself converts the stored profit to a
+  // number (old records may hold it as a string like "500", or null/missing),
+  // applies the change, and appends the history entry with the real
+  // before/after values. No read-then-write race, no retries.
+  const delta = type === "add" ? amt : -amt;
+  const lit = (v) => ({ $literal: v }); // keep user text like "$x" from being read as a field path
+
+  try {
+    const updated = await UsersDatabase.findOneAndUpdate(
+      { _id },
+      [
+        { $set: { __pBefore: { $convert: { input: "$profit", to: "double", onError: 0, onNull: 0 } } } },
+        { $set: { profit: { $max: [0, { $add: ["$__pBefore", delta] }] } } },
+        {
+          $set: {
+            profitHistory: {
+              $concatArrays: [
+                { $cond: [{ $isArray: "$profitHistory" }, "$profitHistory", []] },
+                [{
+                  _id: lit(uuidv4()),
+                  type: lit(type),
+                  amount: lit(amt),
+                  note: lit(String(note || "")),
+                  before: "$__pBefore",
+                  after: "$profit",
+                  admin: lit((req.admin && req.admin.email) || null),
+                  date: lit(new Date().toISOString()),
+                }],
+              ],
+            },
+          },
+        },
+        { $unset: "__pBefore" },
+      ],
+      { new: true, projection: { profit: 1, profitHistory: { $slice: -1 } } }
+    ).lean();
+
+    if (!updated) {
+      return res.status(404).json({ success: false, message: "user not found" });
+    }
+
+    const entry = updated.profitHistory[updated.profitHistory.length - 1];
+    return res.status(200).json({ success: true, before: entry.before, after: entry.after, entry });
+  } catch (error) {
+    console.error("Profit adjust error:", error);
+    return res.status(500).json({ success: false, message: "Failed to adjust profit" });
+  }
+});
 
 // Profit adjustment history for the Profit History page.
 // Admin profit credits/debits are recorded in `walletAdjustments` (by

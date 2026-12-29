@@ -2048,19 +2048,34 @@ router.post("/:_id/profit/adjust", requireAdmin, async function (req, res) {
     return res.status(400).json({ success: false, message: "amount must be a positive number" });
   }
 
-  // One atomic pipeline update: MongoDB itself converts the stored profit to a
-  // number (old records may hold it as a string like "500", or null/missing),
+  // One atomic pipeline update: MongoDB itself converts the stored values to
+  // numbers (old records may hold them as strings like "500", or null/missing),
   // applies the change, and appends the history entry with the real
-  // before/after values. No read-then-write race, no retries.
-  const delta = type === "add" ? amt : -amt;
+  // before/after values. An "add" also credits the balance.
+  const isAdd = type === "add";
+  const delta = isAdd ? amt : -amt;
   const lit = (v) => ({ $literal: v }); // keep user text like "$x" from being read as a field path
 
   try {
     const updated = await UsersDatabase.findOneAndUpdate(
       { _id },
       [
-        { $set: { __pBefore: { $convert: { input: "$profit", to: "double", onError: 0, onNull: 0 } } } },
-        { $set: { profit: { $max: [0, { $add: ["$__pBefore", delta] }] } } },
+        {
+          $set: {
+            __pBefore: { $convert: { input: "$profit", to: "double", onError: 0, onNull: 0 } },
+            // No onError on purpose: an unreadable balance (e.g. "1,000") makes
+            // the whole update fail instead of being overwritten as 0.
+            ...(isAdd && {
+              __bBefore: { $convert: { input: "$balance", to: "double", onNull: 0 } },
+            }),
+          },
+        },
+        {
+          $set: {
+            profit: { $max: [0, { $add: ["$__pBefore", delta] }] },
+            ...(isAdd && { balance: { $add: ["$__bBefore", amt] } }),
+          },
+        },
         {
           $set: {
             profitHistory: {
@@ -2073,6 +2088,7 @@ router.post("/:_id/profit/adjust", requireAdmin, async function (req, res) {
                   note: lit(String(note || "")),
                   before: "$__pBefore",
                   after: "$profit",
+                  ...(isAdd && { balanceBefore: "$__bBefore", balanceAfter: "$balance" }),
                   admin: lit((req.admin && req.admin.email) || null),
                   date: lit(new Date().toISOString()),
                 }],
@@ -2080,9 +2096,9 @@ router.post("/:_id/profit/adjust", requireAdmin, async function (req, res) {
             },
           },
         },
-        { $unset: "__pBefore" },
+        { $unset: ["__pBefore", "__bBefore"] },
       ],
-      { new: true, projection: { profit: 1, profitHistory: { $slice: -1 } } }
+      { new: true, projection: { profit: 1, balance: 1, profitHistory: { $slice: -1 } } }
     ).lean();
 
     if (!updated) {
@@ -2090,7 +2106,13 @@ router.post("/:_id/profit/adjust", requireAdmin, async function (req, res) {
     }
 
     const entry = updated.profitHistory[updated.profitHistory.length - 1];
-    return res.status(200).json({ success: true, before: entry.before, after: entry.after, entry });
+    return res.status(200).json({
+      success: true,
+      before: entry.before,
+      after: entry.after,
+      balance: updated.balance,
+      entry,
+    });
   } catch (error) {
     console.error("Profit adjust error:", error);
     return res.status(500).json({ success: false, message: "Failed to adjust profit" });

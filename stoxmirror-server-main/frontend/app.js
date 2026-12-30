@@ -1343,6 +1343,8 @@ function renderTradeHistoryPage() {
         </table>
       </div>
 
+      <div id="followedTrades"></div>
+
       <!-- Analytics / Graphs -->
       <div class="trade-analytics" style="margin-top:2rem;">
         <div class="trade-history-top">
@@ -1372,6 +1374,8 @@ function renderTradeHistoryPage() {
   const loader = document.getElementById("loader");
   const summaryWidget = document.getElementById("tradeSummaryWidget");
   const historyRefreshBtn = document.getElementById("historyRefreshBtn");
+  const followedTrades = document.getElementById("followedTrades");
+  renderFollowedTrades(followedTrades);
 
   const timers = new Map();
 
@@ -1665,7 +1669,7 @@ function renderTradeHistoryPage() {
   setInterval(loadTrades,60*1000);
 
   // Refresh button
-  historyRefreshBtn.addEventListener("click", ()=>{ loadTrades(); });
+  historyRefreshBtn.addEventListener("click", ()=>{ loadTrades(); renderFollowedTrades(followedTrades); });
 }
 
 async function handlePurchasePlan(planId) {
@@ -2125,9 +2129,11 @@ document.getElementById("loadCopyHistoryBtn").addEventListener("click", () => {
             <span style="font-weight: 600;">P&L</span>
             <span class="pnl-value">${trader.pnl || '₦0'}</span>
           </div>
+          <p class="text-muted small">Simulated trader and results</p>
 
           <button 
   class="btn btn-primary btn-block"
+  data-id="${trader._id}"
   data-name="${trader.name || 'Unknown'}"
   data-level="${trader.level || 'N/A'}"
   data-rating="${trader.rating || '0'}"
@@ -2144,7 +2150,7 @@ document.getElementById("loadCopyHistoryBtn").addEventListener("click", () => {
   data-watchers="${trader.watchers || '0'}"
   data-profitabletrade="${trader.profitableTrade || '0%'}"
   onclick="openCopyTradeModal(this)">
-  Mirror Trade
+  Connect
 </button>
 
         </div>
@@ -2386,7 +2392,7 @@ ${renderDepositHistory(user)}
 
 
   // Demo deposit method — only offered when an admin has switched it on.
-  const DEMO_FALLBACK = { title: "Demo Mode", message: "This is a demo deposit method. No real funds are moved." };
+  const DEMO_FALLBACK = { title: "Demo Mode", message: "." };
   let demoSettings = null;
 
   function escapeHtml(str) {
@@ -3626,6 +3632,7 @@ function openTradeModal(symbol, type, price) {
 function openCopyTradeModal(btn) {
   // Convert button dataset into a trader object
   const trader = {
+    id: btn.dataset.id,
     name: btn.dataset.name,
     level: btn.dataset.level,
     rating: btn.dataset.rating,
@@ -3659,6 +3666,7 @@ function openCopyTradeModal(btn) {
         <div>
           <h3 style="font-weight: 600; margin-bottom: 0.25rem;">${trader.name}</h3>
           <span class="badge">${trader.level}</span>
+          <span class="badge">Simulated</span>
         </div>
         <div style="text-align: right;">
           <div class="stat-label">Status</div>
@@ -3702,71 +3710,45 @@ function openCopyTradeModal(btn) {
   // Copy Trade start button logic
  // Copy Trade start button logic
 document.getElementById("startCopyTrade").onclick = async () => {
-  const amount = toUSD(document.getElementById("copyAmount").value);
   const duration = parseInt(document.getElementById("copyDuration").value);
 
-  if (!amount || !duration) {
+  if (!duration) {
     Swal.fire({
       icon: "warning",
-      title: "Missing Fields",
-      text: "Please enter both amount and duration.",
+      title: "Choose a duration",
+      text: "Please select how long to stay connected.",
     });
     return;
   }
 
-  const user = getUserData(); // from local storage/session
-  const traderName = trader.name; // variable passed from openCopyTradeModal()
-
-  // Check if user has enough balance
-  if (parseAmount(user.balance) < amount) {
-    Swal.fire({
-      icon: "error",
-      title: "Insufficient Balance",
-      text: `You only have ${money(user.balance)} available, which is not enough for this trade.`,
-    });
-    return;
-  }
-
+  const user = getUserData();
 
   try {
     const res = await fetch("https://pm-render-853f.onrender.com/transactions/copy-trade/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        userId: user._id,
-        traderName,
-        amount,
-        duration,
-      }),
+      body: JSON.stringify({ userId: user._id, traderId: trader.id, duration }),
     });
-
     const data = await res.json();
 
-    if (res.ok) {
-      Swal.fire({
-        icon: "success",
-        title: "Copy Trade Started!",
-        html: `
-          <strong>Trader:</strong> ${traderName}<br>
-          <strong>Amount:</strong> ${money(amount)}<br>
-          <strong>Duration:</strong> ${duration} days
-        `,
-      });
-
-      // Update user locally
-      user.copyTradingActive = user.copyTradingActive || [];
-      user.copyTradingActive.push(data.data);
-      updateUserData(user);
-
-      // Close modal and reset
-      document.getElementById("copyTradeModal").classList.remove("active");
-      document.getElementById("copyAmount").value = "";
-      document.getElementById("copyDuration").value = "";
-var userCopyTrades=user.copyTradingActive
-      renderCopyTradingHistory(userCopyTrades)
-    } else {
-      Swal.fire({ icon: "error", title: "Failed", text: data.error });
+    if (!res.ok) {
+      Swal.fire({ icon: "error", title: "Could not connect", text: data.error });
+      return;
     }
+
+    Swal.fire({
+      icon: "success",
+      title: "Connected",
+      text: `You are connected to ${trader.name} for ${duration} days. Nothing was taken from your balance.`,
+    });
+
+    user.copyTradingActive = user.copyTradingActive || [];
+    user.copyTradingActive.push(data.data);
+    updateUserData(user);
+
+    document.getElementById("copyTradeModal").classList.remove("active");
+    document.getElementById("copyDuration").value = "";
+    renderCopyTradingHistory(user.copyTradingActive);
   } catch (err) {
     console.error(err);
     Swal.fire({
@@ -3778,7 +3760,103 @@ var userCopyTrades=user.copyTradingActive
 };
 
 }
-function renderCopyTradingHistory(userCopyTrades) {
+
+// Simulated trades placed by the traders this user is connected to, with a
+// monthly profit and loss calendar. Closed trades count on the day they closed.
+async function renderFollowedTrades(host) {
+  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const signed = (n) => `${n > 0 ? "+" : n < 0 ? "-" : ""}${money(Math.abs(n))}`;
+  const colour = (n) => (n > 0 ? "#4caf50" : n < 0 ? "#f44336" : "inherit");
+  const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+
+  host.innerHTML = `<p class="text-muted">Loading your traders' trades...</p>`;
+
+  let trades;
+  try {
+    const res = await fetch(`https://pm-render-853f.onrender.com/auth/trader/followed-trades/${getUserData()._id}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    trades = (await res.json()).data;
+  } catch (err) {
+    console.error("Error loading followed trades:", err);
+    host.innerHTML = `<p class="text-muted">Could not load your traders' trades. Please try again later.</p>`;
+    return;
+  }
+
+  const daily = {};
+  trades.filter((t) => t.status === "CLOSED").forEach((t) => {
+    const key = dayKey(new Date(t.closedAt));
+    daily[key] = (daily[key] || 0) + Number(t.profit || 0);
+  });
+
+  const cell = "padding:0.75rem;border-bottom:1px solid hsl(var(--border));text-align:left;";
+  const rows = trades.map((t) => `
+    <tr>
+      <td style="${cell}">${esc(t.traderName)}</td>
+      <td style="${cell}">${esc(t.asset)}</td>
+      <td style="${cell}">${esc(t.direction)}</td>
+      <td style="${cell}">${money(t.amount)}</td>
+      <td style="${cell}">${esc(t.leverage)}x</td>
+      <td style="${cell}">${esc(t.entryPrice)}</td>
+      <td style="${cell}">${t.exitPrice == null ? "-" : esc(t.exitPrice)}</td>
+      <td style="${cell}color:${colour(t.profit)};">${t.profit == null ? "-" : signed(t.profit)}</td>
+      <td style="${cell}">${esc(t.status)}</td>
+      <td style="${cell}">${new Date(t.openedAt).toLocaleString()}</td>
+      <td style="${cell}">${t.closedAt ? new Date(t.closedAt).toLocaleString() : "-"}</td>
+    </tr>`).join("");
+  const headings = ["Trader", "Asset", "Direction", "Trade amount", "Leverage", "Entry", "Exit", "Profit / Loss", "Status", "Opened", "Closed"];
+
+  host.innerHTML = `
+    <div class="card" style="margin-top:1.5rem;">
+      <h2 style="font-size:1.25rem;font-weight:600;">Your traders' trades <span class="badge">Simulated</span></h2>
+      <p class="text-muted small" style="margin:0.5rem 0 1rem;">These results are the trader's simulated trades. They do not change your balance.</p>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:0.75rem;">
+        <button class="btn" data-step="-1" aria-label="Previous month">&larr;</button>
+        <strong data-month aria-live="polite"></strong>
+        <button class="btn" data-step="1" aria-label="Next month">&rarr;</button>
+      </div>
+      <div data-grid style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;"></div>
+      <div style="overflow-x:auto;margin-top:1.5rem;">
+        <table style="width:100%;border-collapse:collapse;white-space:nowrap;">
+          <thead><tr>${headings.map((h) => `<th style="${cell}">${h}</th>`).join("")}</tr></thead>
+          <tbody>${rows || `<tr><td colspan="${headings.length}" style="${cell}">No trades yet. Trades your trader opens while you are connected will appear here.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>`;
+
+  const today = new Date();
+  let month = new Date(today.getFullYear(), today.getMonth(), 1);
+
+  function drawMonth() {
+    const y = month.getFullYear();
+    const m = month.getMonth();
+    const days = new Date(y, m + 1, 0).getDate();
+    let total = 0;
+    let cells = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+      .map((d) => `<div class="text-muted small" style="text-align:center;">${d}</div>`).join("");
+    cells += "<div></div>".repeat(month.getDay());
+    for (let d = 1; d <= days; d++) {
+      const value = daily[`${y}-${m}-${d}`];
+      if (value !== undefined) total += value;
+      cells += `<div style="border:1px solid hsl(var(--border));border-radius:6px;min-height:3.25rem;padding:4px;overflow-wrap:anywhere;">
+        <div class="small">${d}</div>
+        ${value === undefined ? "" : `<div style="font-size:0.7rem;font-weight:600;color:${colour(value)};">${signed(value)}</div>`}
+      </div>`;
+    }
+    host.querySelector("[data-grid]").innerHTML = cells;
+    host.querySelector("[data-month]").textContent =
+      `${month.toLocaleString(undefined, { month: "long", year: "numeric" })}: ${signed(total)}`;
+  }
+
+  host.querySelectorAll("[data-step]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      month = new Date(month.getFullYear(), month.getMonth() + Number(btn.dataset.step), 1);
+      drawMonth();
+    });
+  });
+  drawMonth();
+}
+
+function renderCopyTradingHistory(userCopyTrades = getUserData().copyTradingActive || []) {
   // Get container or create one
  let container = document.getElementById("content");
 container.innerHTML = ""; // clears previous content
@@ -3894,6 +3972,10 @@ container.innerHTML = ""; // clears previous content
 
   table.appendChild(tbody);
   tableContainer.appendChild(table);
+
+  const followed = document.createElement("div");
+  container.appendChild(followed);
+  renderFollowedTrades(followed);
 }
 
 

@@ -20,7 +20,7 @@ const DemoSettingsSchema = new mongoose.Schema({
   message: {
     type: String,
     default:
-      "This is a portfolio demo — no real money is moved. Thanks for checking out the project!",
+      ".",
   },
   updatedAt: { type: Date, default: Date.now },
   updatedBy: { type: String, default: null }, // admin email, for audit trail

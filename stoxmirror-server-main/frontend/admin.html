@@ -709,7 +709,7 @@
           <div class="section-title">Traders List</div>
           <div class="table-wrapper card">
             <table>
-              <thead><tr><th>Name</th><th>ID</th><th>Create Signal</th><th>Edit Profile</th></tr></thead>
+              <thead><tr><th>Name</th><th>ID</th><th>Trades</th><th>Edit Profile</th></tr></thead>
               <tbody class="table-body"></tbody>
             </table>
           </div>
@@ -768,6 +768,31 @@
             <button class="btn" id="ipSave">Save Changes</button>
           </div>
           <div id="ipStatus" style="margin-top:10px;opacity:.85;"></div>
+        </section>
+
+        <!-- Simulated trades for one trader -->
+        <section id="trader-trades" class="card section" style="display:none">
+          <div class="section-title">Simulated Trades: <span id="st_trader"></span></div>
+          <p class="muted">Connected users see these trades, marked as simulated. Profit or loss is worked out from the entry and exit prices.</p>
+          <div class="card" style="margin-top:12px;">
+            <label class="muted" for="st_asset">Asset</label><input id="st_asset" class="input" maxlength="40" placeholder="e.g. BTCUSD" />
+            <label class="muted" for="st_direction">Direction</label>
+            <select id="st_direction" class="input"><option value="BUY">Buy</option><option value="SELL">Sell</option></select>
+            <label class="muted" for="st_amount">Amount ($)</label><input id="st_amount" class="input" type="number" min="0" step="any" />
+            <label class="muted" for="st_leverage">Leverage</label><input id="st_leverage" class="input" type="number" min="1" step="any" value="1" />
+            <label class="muted" for="st_entry">Entry price</label><input id="st_entry" class="input" type="number" min="0" step="any" />
+            <button id="st_open" class="btn" style="margin-top:12px;">Open Simulated Trade</button>
+          </div>
+          <div class="table-wrapper card" style="margin-top:12px;overflow-x:auto;">
+            <table>
+              <thead><tr><th>Asset</th><th>Direction</th><th>Amount</th><th>Leverage</th><th>Entry</th><th>Exit</th><th>Profit / Loss</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody id="st_trades"></tbody>
+            </table>
+          </div>
+          <div class="card" style="margin-top:12px;">
+            <b>Connected users: <span id="st_count">0</span></b>
+            <ul id="st_followers"></ul>
+          </div>
         </section>
 
         <!-- Create Trader -->
@@ -1874,7 +1899,7 @@ function sendUserDetail(user) {
         const row = $('<tr>');
         row.append(`<td>${user.name}</td>`);
         row.append(`<td>${user._id}</td>`);
-        row.append(`<td><button class="table-btn primary" onclick="trader_sendUserDetail('${user._id}')">Create signal</button></td>`);
+        row.append(`<td><button class="table-btn primary" onclick="openTraderTrades('${user._id}')">Trades &amp; followers</button></td>`);
         row.append(`<td><button class="table-btn success" onclick="viewUserDetail('${user._id}')">Edit Profile</button></td>`);
         tbody.append(row);
       });
@@ -1882,6 +1907,92 @@ function sendUserDetail(user) {
 
     $(document).ready(function(){ loadTradersList(); });
     window.loadTradersList = loadTradersList;
+  })();
+  </script>
+
+  <!-- Script 6b: Simulated trades for one trader -->
+  <script>
+  (function TraderTradesScript(){
+    const API = "https://pm-render-853f.onrender.com/auth/trader";
+    const el = (id) => document.getElementById(id);
+    let traderId = null;
+
+    async function call(path, method, body) {
+      const res = await fetch(`${API}/${traderId}/sim-trades${path}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Request failed");
+      return data;
+    }
+    function fail(err) { console.error(err); Swal.fire({ icon: "error", title: "Failed", text: err.message }); }
+
+    async function load() {
+      const data = await call("", "GET");
+      el("st_trader").textContent = data.trader;
+
+      const body = el("st_trades");
+      body.textContent = "";
+      data.trades.slice().reverse().forEach((t) => {
+        const row = body.insertRow();
+        [t.asset, t.direction, t.amount, t.leverage + "x", t.entryPrice, t.exitPrice ?? "-", t.profit ?? "-", t.status]
+          .forEach((value) => { row.insertCell().textContent = value; });
+        const action = row.insertCell();
+        if (t.status === "OPEN") {
+          const btn = document.createElement("button");
+          btn.className = "table-btn primary";
+          btn.textContent = "Close";
+          btn.addEventListener("click", () => closeTrade(t));
+          action.appendChild(btn);
+        }
+      });
+
+      el("st_count").textContent = data.followers.length;
+      const list = el("st_followers");
+      list.textContent = "";
+      data.followers.forEach((f) => {
+        const li = document.createElement("li");
+        li.textContent = `${f.name} (${f.email})`;
+        list.appendChild(li);
+      });
+    }
+
+    async function closeTrade(trade) {
+      const { value } = await Swal.fire({
+        title: "Close simulated trade",
+        input: "number",
+        inputLabel: `Exit price (entry was ${trade.entryPrice})`,
+        inputAttributes: { min: "0", step: "any" },
+        showCancelButton: true,
+        inputValidator: (v) => (Number(v) > 0 ? undefined : "Enter a positive price"),
+      });
+      if (!value) return;
+      try { await call(`/${trade._id}/close`, "PUT", { exitPrice: value }); await load(); } catch (err) { fail(err); }
+    }
+
+    el("st_open").addEventListener("click", async () => {
+      const btn = el("st_open");
+      btn.disabled = true;
+      try {
+        await call("", "POST", {
+          asset: el("st_asset").value,
+          direction: el("st_direction").value,
+          amount: el("st_amount").value,
+          leverage: el("st_leverage").value,
+          entryPrice: el("st_entry").value,
+        });
+        ["st_asset", "st_amount", "st_entry"].forEach((id) => { el(id).value = ""; });
+        await load();
+      } catch (err) { fail(err); } finally { btn.disabled = false; }
+    });
+
+    window.openTraderTrades = function (id) {
+      traderId = id;
+      showSection("trader-trades");
+      load().catch(fail);
+    };
   })();
   </script>
 
@@ -2192,7 +2303,7 @@ function sendUserDetail(user) {
       // PREVIEW — shows what users will see, including unsaved edits
       document.getElementById("demoPreviewBtn").addEventListener("click", function () {
         const title = document.getElementById("demo_title").value.trim() || "Demo Mode";
-        const message = document.getElementById("demo_message").value.trim() || "This is a demo deposit method. No real funds are moved.";
+        const message = document.getElementById("demo_message").value.trim() || ".";
         Swal.fire({ icon: "info", title: escapeHtml(title), html: escapeHtml(message).replace(/\n/g, "<br>"), confirmButtonText: "OK" });
       });
 

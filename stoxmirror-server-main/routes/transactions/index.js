@@ -1,5 +1,6 @@
 
 var express = require("express");
+const mongoose = require("mongoose");
 // const { v4: uuidv4 } = require("uuid");
 const UsersDatabase = require("../../models/User");
 const SettingsDatabase = require("../../models/Settings");
@@ -367,46 +368,51 @@ router.post("/:_id/subplan", async (req, res) => {
 });
 
 
+// Connect a user to a trader. Free: nothing is taken from the balance.
 router.post("/copy-trade/start", async (req, res) => {
   try {
-    const { userId, traderName, amount, duration } = req.body;
+    const { userId, traderId } = req.body;
+    const duration = Number(req.body.duration);
 
-    if (!userId || !traderName || !amount || !duration) {
-      return res.status(400).json({ error: "Missing required fields." });
+    if (!mongoose.isValidObjectId(userId) || !mongoose.isValidObjectId(traderId)) {
+      return res.status(400).json({ error: "A valid user and trader are required." });
+    }
+    if (!Number.isInteger(duration) || duration < 1 || duration > 365) {
+      return res.status(400).json({ error: "Duration must be between 1 and 365 days." });
     }
 
-    const user = await UsersDatabase.findById(userId);
+    const user = await UsersDatabase.findById(userId).select("copyTradingActive").lean();
     if (!user) return res.status(404).json({ error: "User not found." });
 
-    // Check if user has enough balance
-    if (user.balance < amount) {
-      return res.status(400).json({ error: "Insufficient balance." });
+    const trader = await mongoose.model("Trader").findById(traderId).select("name").lean();
+    if (!trader) return res.status(404).json({ error: "Trader not found." });
+
+    const now = Date.now();
+    const alreadyConnected = (user.copyTradingActive || []).some((c) => {
+      const sameTrader = c.traderId ? c.traderId === String(trader._id) : c.trader === trader.name;
+      const end = new Date(c.startDate).getTime() + (Number(c.duration) || 0) * 24 * 60 * 60 * 1000;
+      return sameTrader && now < end;
+    });
+    if (alreadyConnected) {
+      return res.status(409).json({ error: "You are already connected to this trader." });
     }
 
-    // Subtract amount from balance
-    user.balance -= amount;
-
-    const newCopyTrade = {
-      trader: traderName,
-      amount,
+    const connection = {
+      traderId: String(trader._id),
+      trader: trader.name,
       duration,
-      startDate: new Date().toISOString(),
+      startDate: new Date(now).toISOString(),
       status: "ACTIVE",
     };
-
-    if (!user.copyTradingActive) user.copyTradingActive = [];
-    user.copyTradingActive.push(newCopyTrade);
-
-    await user.save();
+    await UsersDatabase.updateOne({ _id: userId }, { $push: { copyTradingActive: connection } });
 
     return res.status(200).json({
       success: true,
-      message: "Copy trade started successfully.",
-      data: newCopyTrade,
-      balance: user.balance // return updated balance if needed
+      message: "Connected to trader.",
+      data: connection,
     });
   } catch (error) {
-    console.error("Error starting copy trade:", error);
+    console.error("Error connecting to trader:", error);
     res.status(500).json({ error: "Internal Server Error" });
   }
 });

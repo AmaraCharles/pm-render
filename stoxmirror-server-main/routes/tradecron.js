@@ -1,46 +1,65 @@
 const cron = require("node-cron");
 const UsersDatabase = require("../models/UsersDatabase");
 
+const toNumber = (field) => ({ $convert: { input: field, to: "double", onNull: 0 } });
+
+// Updates one trade only if it still has the expected status
+function updateTrade(userId, tradeId, fromStatus, changes, userChanges = {}) {
+  return UsersDatabase.updateOne(
+    { _id: userId, planHistory: { $elemMatch: { _id: tradeId, status: fromStatus } } },
+    [
+      {
+        $set: {
+          ...userChanges,
+          planHistory: {
+            $map: {
+              input: "$planHistory",
+              as: "t",
+              in: {
+                $cond: [
+                  { $eq: ["$$t._id", { $literal: tradeId }] },
+                  { $mergeObjects: ["$$t", { $literal: changes }] },
+                  "$$t",
+                ],
+              },
+            },
+          },
+        },
+      },
+    ]
+  );
+}
+
 cron.schedule("* * * * *", async () => {
   try {
-    // Get users who have trades that are not completed
-    const usersWithTrades = await UsersDatabase.find(
-      {
-        "planHistory.status": { $in: ["PENDING", "ACTIVE"] }
-      },
+    const users = await UsersDatabase.find(
+      { "planHistory.status": { $in: ["PENDING", "ACTIVE"] } },
       { planHistory: 1 }
-    );
+    ).lean();
 
-    for (const user of usersWithTrades) {
+    for (const user of users) {
       for (const trade of user.planHistory) {
-        const elapsed = (new Date() - new Date(trade.startTime)) / 1000 / 60;
+        const elapsed = (Date.now() - new Date(trade.startTime)) / 60000;
 
-        // After 1 minute → PENDING → ACTIVE
         if (trade.status === "PENDING" && elapsed >= 1) {
-          await UsersDatabase.updateOne(
-            { _id: user._id, "planHistory._id": trade._id },
-            { $set: { "planHistory.$.status": "ACTIVE" } }
-          );
+          await updateTrade(user._id, trade._id, "PENDING", { status: "ACTIVE" });
         }
 
-        // If duration expired → ACTIVE → COMPLETED
         if (trade.status === "ACTIVE" && elapsed >= trade.duration) {
-          const profitToAdd = trade.tradeAmount * 0.1; // example 10% profit
+          const stake = Number(trade.tradeAmount);
+          if (!Number.isFinite(stake) || stake <= 0) continue;
+          const gain = stake * 0.1; // placeholder result
 
-          await UsersDatabase.updateOne(
-            { _id: user._id, "planHistory._id": trade._id },
+          // Status, balance and profit change together, once
+          await updateTrade(
+            user._id,
+            trade._id,
+            "ACTIVE",
+            { status: "COMPLETED", profit: gain },
             {
-              $set: {
-                "planHistory.$.status": "COMPLETED",
-                "planHistory.$.exitPrice": 123.45, // placeholder
-                "planHistory.$.profit": profitToAdd,
-              },
+              balance: { $add: [toNumber("$balance"), stake + gain] },
+              profit: { $add: [toNumber("$profit"), gain] },
             }
-          );
-
-          await UsersDatabase.updateOne(
-            { _id: user._id },
-            { $inc: { profit: profitToAdd, balance: profitToAdd } }
           );
         }
       }
